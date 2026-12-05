@@ -45,8 +45,10 @@ struct OverviewView: View {
             ZStack(alignment: .topLeading) {
                 CardBackground(wash: nil)
 
-                // Title row + ticker stacked (or integration card)
-                if let agent = agent {
+                // Title row + ticker stacked (or integration card); a fresh yAkI tower notice goes first
+                if let aviso = state.yakiAviso {
+                    YakiAvisoCard(aviso: aviso, bearSize: 30).padding(.leading, 92).padding(.trailing, 26).padding(.top, 6)
+                } else if let agent = agent {
                     if agent.isIntegration {
                         IntegrationCardView(task: agent, showingDetail: $showingN8nDetail, onDiffTap: { diffIdx in
                             withAnimation(.easeIn(duration: 0.16)) { activeDiffId = diffIdx }
@@ -97,6 +99,8 @@ struct OverviewView: View {
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                         .padding(.top, 4)
                     }
+                } else {
+                    YakiAvisoCard(aviso: nil, bearSize: 30).padding(.leading, 92).padding(.trailing, 26).padding(.top, 6)
                 }
 
                 // Plan detail overlays on top of normal content (GitHub build, home view only)

@@ -13,23 +13,25 @@ FIX="Tests/YakiPantallaTests/Fixtures"
 
 echo "Building (release)..."
 START=$(date +%s)
-swift build -c release --product YakiPantallaRender
-swift build -c release --product YakiPesoSin
+# Same flags for both. Dead-strip drops code nobody calls.
+FLAGS=(-c release -Xlinker -dead_strip)
+swift build "${FLAGS[@]}" --product YakiPantallaRender
+swift build "${FLAGS[@]}" --product YakiPesoSin
 END=$(date +%s)
-BIN="$(swift build -c release --show-bin-path)"
+BIN="$(swift build "${FLAGS[@]}" --show-bin-path)"
 
 echo "Rendering..."
 "$BIN/YakiPantallaRender" "$FIX/a_valida.json" "$OUT/pantalla_a2ui.png"
 "$BIN/YakiPantallaRender" "$FIX/b_rota.json" "$OUT/pantalla_sin_noticias.png"
-"$BIN/YakiPesoSin" "$OUT/sin_a2ui.png"
+"$BIN/YakiPesoSin" "$FIX/a_valida.json" "$OUT/sin_a2ui.png"
 file "$OUT/pantalla_a2ui.png" "$OUT/pantalla_sin_noticias.png"
 
-# Size: the same small drawing tool with A2UI (binary + resource bundles) and without it.
-# Raw = as swift build leaves it (with debug symbols). Stripped = what ships in a release app.
-# The 5 MB check uses the stripped size; both are written down.
+# Size: the same drawing tool with A2UI (binary + resource bundles) and without it (same texts,
+# plain SwiftUI). Raw = as swift build leaves it. Stripped = after strip -x (local symbols out),
+# closer to what ships. The 5 MB check uses the stripped size; both are written down.
 STRIP_DIR="$(mktemp -d)"
 cp "$BIN/YakiPantallaRender" "$BIN/YakiPesoSin" "$STRIP_DIR/"
-strip "$STRIP_DIR/YakiPantallaRender" "$STRIP_DIR/YakiPesoSin"
+strip -x "$STRIP_DIR/YakiPantallaRender" "$STRIP_DIR/YakiPesoSin"
 RAW_CON_KB=$(du -k "$BIN/YakiPantallaRender" | cut -f1)
 RAW_SIN_KB=$(du -k "$BIN/YakiPesoSin" | cut -f1)
 CON_KB=$(du -k "$STRIP_DIR/YakiPantallaRender" | cut -f1)
@@ -42,10 +44,10 @@ done
 SIN_KB=$(du -k "$STRIP_DIR/YakiPesoSin" | cut -f1)
 DIFF_KB=$((CON_KB + BUNDLES_KB - SIN_KB))
 {
-    echo "swift build -c release ($(swift --version 2>&1 | head -1))"
+    echo "swift build -c release -Xlinker -dead_strip, then strip -x ($(swift --version 2>&1 | head -1))"
     echo "build_seconds=$((END - START))"
     echo "sin_strip: con_a2ui_binary_kb=$RAW_CON_KB sin_a2ui_binary_kb=$RAW_SIN_KB diferencia_kb=$((RAW_CON_KB + BUNDLES_KB - RAW_SIN_KB))"
-    echo "con_strip (lo que se entrega):"
+    echo "con_strip_x (lo que se mide contra 5 MB):"
     echo "con_a2ui_binary_kb=$CON_KB"
     echo "con_a2ui_bundles_kb=$BUNDLES_KB"
     echo "sin_a2ui_binary_kb=$SIN_KB"

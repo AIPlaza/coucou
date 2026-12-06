@@ -60,3 +60,28 @@ jobs:
             build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO
+
+  yaki-a2ui:
+    # Isolated A2UI test (yaki/a2ui-prueba): checks, photos and size. Not part of the app.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: A2UI screen tests
+        run: bash scripts/test-yaki-a2ui.sh
+
+      - name: A2UI photos and size
+        run: bash scripts/render-yaki-a2ui.sh "$RUNNER_TEMP/yaki-a2ui"
+
+      - name: Keep the A2UI photos with the run
+        uses: actions/upload-artifact@v4
+        with:
+          name: yaki-a2ui
+          path: |
+            ${{ runner.temp }}/yaki-a2ui/pantalla_a2ui.png
+            ${{ runner.temp }}/yaki-a2ui/pantalla_sin_noticias.png
+            ${{ runner.temp }}/yaki-a2ui/sin_a2ui.png
+            ${{ runner.temp }}/yaki-a2ui/peso.txt
+          if-no-files-found: error
+          retention-days: 14

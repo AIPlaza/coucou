@@ -104,6 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         islandController?.fsm.launch()
         HookServer.shared.start()
         N8nPoller.shared.start()
+        YakiAvisoPoller.shared.start()
         VercelPoller.shared.start()
         ResendPoller.shared.start()
         GithubPoller.shared.start()

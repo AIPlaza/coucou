@@ -1,0 +1,8 @@
+[
+  {"version": "1.0", "createSurface": {"surfaceId": "torre", "catalogId": "yaki-torre-pantalla-v1"}},
+  {"version": "1.0", "updateComponents": {"surfaceId": "torre", "components": [
+    {"id": "root", "component": "Column", "children": ["titulo", "boton"]},
+    {"id": "titulo", "component": "Text", "text": "Plan de resguardo"},
+    {"id": "boton", "component": "Text", "text": "Todo en orden", "action": {"event": {"name": "abrir"}}}
+  ]}}
+]

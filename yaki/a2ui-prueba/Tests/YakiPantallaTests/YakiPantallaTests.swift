@@ -75,11 +75,20 @@ import Testing
         print("PASS x_a2ui_estricto -> «\(YakiPantalla.fallbackText)»")
     }
 
-    @Test func x_closedListIsExactlyThreePieces() throws {
-        #expect(Set(YakiPantalla.allowedComponents.keys) == ["Column", "List", "Text"])
+    @Test func x_closedListIsExactlyTwoPieces() throws {
+        #expect(Set(YakiPantalla.allowedComponents.keys) == ["Column", "Text"])
         let catalog = try YakiPantalla.makeCatalog()
-        #expect(Set(catalog.components.keys) == ["Column", "List", "Text"])
+        #expect(Set(catalog.components.keys) == ["Column", "Text"])
         #expect(catalog.id == YakiPantalla.catalogID)
-        print("PASS x_lista_cerrada -> Column, List, Text")
+        print("PASS x_lista_cerrada -> Column, Text")
+    }
+
+    @Test func x_scrollingListIsNotAllowed() throws {
+        let raw = String(decoding: try fixture("a_valida"), as: UTF8.self).replacingOccurrences(
+            of: #""id": "pasos", "component": "Column""#, with: #""id": "pasos", "component": "List""#)
+        #expect(raw.contains(#""component": "List""#))
+        let result = YakiPantalla.load(data: Data(raw.utf8))
+        #expect(result.rechazo == .componentNotAllowed("List"))
+        print("PASS x_lista_con_desplazamiento -> «\(YakiPantalla.fallbackText)» (List)")
     }
 }

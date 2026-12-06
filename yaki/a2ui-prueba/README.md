@@ -6,7 +6,8 @@ usando A2UI, sin riesgo? Nada de esto entra todavía en la app.
 ## Qué hace
 
 - Lee `~/.yaki/torre/pantalla.json` (máximo 16384 bytes). Ese archivo se trata como texto no confiable.
-- Solo acepta tres piezas, en una lista cerrada (`YakiPantalla.allowedComponents`): `Column`, `List` y `Text`.
+- Solo acepta dos piezas, en una lista cerrada (`YakiPantalla.allowedComponents`): `Column` y `Text`.
+  `List` queda fuera: en A2UI se desplaza y se carga por partes, sale en blanco en una foto y no hace falta para un aviso corto.
 - No acepta enlaces (`http`, `://`, `www.`) ni acciones de ningún tipo.
 - Si el archivo falta, está roto, vacío, es muy grande o trae algo fuera de la lista,
   la pantalla dice solo: «Hoy no tengo noticias».

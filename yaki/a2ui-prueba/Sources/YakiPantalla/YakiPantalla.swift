@@ -42,10 +42,10 @@ public enum YakiPantalla {
     public static let protocolVersion = "1.0"
 
     /// Closed list of pieces a screen may use, and the properties each piece may carry.
-    /// Any other piece or property → fallback.
+    /// Any other piece or property → fallback. `List` is left out: in A2UI it is a scrolling,
+    /// lazy container, which draws blank in a still picture and is not needed for a short notice.
     public static let allowedComponents: [String: Set<String>] = [
         "Column": ["id", "component", "children", "justify", "align"],
-        "List": ["id", "component", "children", "direction", "align"],
         "Text": ["id", "component", "text", "variant"],
     ]
 
@@ -173,7 +173,7 @@ public enum YakiPantalla {
                 }
             }
         }
-        for key in ["justify", "align", "direction"] {
+        for key in ["justify", "align"] {
             if let v = component[key], !(v is String) { return .badShape("\(name).\(key)") }
         }
         return nil

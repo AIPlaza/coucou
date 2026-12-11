@@ -57,6 +57,20 @@ jobs:
             -project NotchBuddy/NotchBuddy.xcodeproj \
             -scheme NotchBuddy \
             -configuration Release \
+            -derivedDataPath build \
             build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO
+
+      - name: Zip the app for the owner's Mac
+        run: |
+          app=$(find build/Build/Products/Release -maxdepth 1 -name '*.app' | head -1)
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/yaki-app.zip"
+
+      - name: Keep the app with the run
+        uses: actions/upload-artifact@v4
+        with:
+          name: yaki-app
+          path: ${{ runner.temp }}/yaki-app.zip
+          if-no-files-found: error
+          retention-days: 14

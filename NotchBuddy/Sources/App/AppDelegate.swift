@@ -371,6 +371,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         FlowDictation.shared.start()  // watches the dictation key only if Flow dictation is on
         #endif
         N8nPoller.shared.start()
+        YakiAvisoPoller.shared.start()
         VercelPoller.shared.start()
         ResendPoller.shared.start()
         GithubPoller.shared.start()

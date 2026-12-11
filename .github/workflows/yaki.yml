@@ -1,0 +1,62 @@
+name: yAkI
+
+# Checks for the yAkI changes: privacy watchdog, notice tests, a photo of the
+# card (kept as a run artifact, never committed) and an unsigned app build.
+# Publishes nothing: no tags, no releases, no signing.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: ['yaki/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: yaki-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  yaki:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the watchdog compares against origin/main
+
+      - name: Privacy and license watchdog
+        run: bash scripts/yaki-guardia.sh
+
+      - name: Notice tests (YakiAviso)
+        run: bash scripts/test-yaki-aviso.sh
+
+      - name: Photo of the card
+        run: bash scripts/render-yaki-card.sh "$RUNNER_TEMP/yaki-card.png"
+
+      - name: Keep the photo with the run
+        uses: actions/upload-artifact@v4
+        with:
+          name: yaki-card
+          path: |
+            ${{ runner.temp }}/yaki-card.png
+            ${{ runner.temp }}/yaki-card-fallback.png
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: cd NotchBuddy && xcodegen
+
+      - name: Build the app (unsigned)
+        run: |
+          xcodebuild \
+            -project NotchBuddy/NotchBuddy.xcodeproj \
+            -scheme NotchBuddy \
+            -configuration Release \
+            build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO

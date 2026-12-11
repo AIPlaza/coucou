@@ -9,6 +9,7 @@ final class AppState: ObservableObject {
 
     // Island state
     @Published var mode: IslandMode = .hidden
+    @Published var yakiAviso: YakiAviso? = nil   // yAkI tower notice, nil = none or stale
     @Published var view: IslandView = .overview
 
     // Tasks

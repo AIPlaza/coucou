@@ -52,6 +52,13 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Leave out the iPhone sync (iCloud)
+        # iCloud needs the original author's Apple signature: without it macOS
+        # kills the app at launch. yAkI does not use any cloud.
+        run: |
+          sed -i '' '/^        Release:$/,/PROVISIONING_PROFILE_SPECIFIER/ s/CONDITIONS: PHONE_LINK$/CONDITIONS: YAKI/' NotchBuddy/project.yml
+          test "$(grep -c 'CONDITIONS: YAKI$' NotchBuddy/project.yml)" = 1
+
       - name: Generate project
         run: cd NotchBuddy && xcodegen
 
@@ -67,6 +74,18 @@ jobs:
             ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO
+
+      - name: Open the app and check it stays alive
+        run: |
+          app=$(find build/Build/Products/Release -maxdepth 1 -name '*.app' | head -1)
+          codesign --force --deep -s - "$app"
+          open "$app"
+          sleep 20
+          if ! pgrep -f "$app/Contents/MacOS/"; then
+            echo "::error::the app closed by itself after opening"
+            exit 1
+          fi
+          pkill -f "$app/Contents/MacOS/" || true
 
       - name: Zip the app for the owner's Mac
         run: |

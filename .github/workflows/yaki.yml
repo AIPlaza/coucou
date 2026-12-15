@@ -62,6 +62,15 @@ jobs:
       - name: Generate project
         run: cd NotchBuddy && xcodegen
 
+      - name: Make sure Apple's Metal compiler is there
+        # Some GitHub Macs come without it, and the build then fails.
+        run: |
+          for try in 1 2 3; do
+            xcrun metal --version && exit 0
+            xcodebuild -downloadComponent MetalToolchain || sleep 20
+          done
+          xcrun metal --version
+
       - name: Build the app (unsigned)
         run: |
           xcodebuild \

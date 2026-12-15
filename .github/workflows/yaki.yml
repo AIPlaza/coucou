@@ -27,7 +27,11 @@ jobs:
           fetch-depth: 0   # the watchdog compares against origin/main
 
       - name: Privacy and license watchdog
-        run: bash scripts/yaki-guardia.sh
+        # Compare with the original project, so its own public files are not
+        # mistaken for yAkI changes after a catch-up merge. Same rules as before.
+        run: |
+          git fetch --no-tags https://github.com/Louis-CFM/coucou.git main:refs/remotes/upstream/main
+          YAKI_BASE=upstream/main bash scripts/yaki-guardia.sh
 
       - name: Notice tests (YakiAviso)
         run: bash scripts/test-yaki-aviso.sh

@@ -19,15 +19,19 @@ concurrency:
 
 jobs:
   yaki:
-    runs-on: macos-latest
-    timeout-minutes: 30
+    runs-on: macos-26-intel   # same chip as the owner's Mac; the Apple ones had no capacity
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # the watchdog compares against origin/main
 
       - name: Privacy and license watchdog
-        run: bash scripts/yaki-guardia.sh
+        # Compare with the original project, so its own public files are not
+        # mistaken for yAkI changes after a catch-up merge. Same rules as before.
+        run: |
+          git fetch --no-tags https://github.com/Louis-CFM/coucou.git main:refs/remotes/upstream/main
+          YAKI_BASE=upstream/main bash scripts/yaki-guardia.sh
 
       - name: Notice tests (YakiAviso)
         run: bash scripts/test-yaki-aviso.sh
@@ -48,8 +52,24 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Leave out the iPhone sync (iCloud)
+        # iCloud needs the original author's Apple signature: without it macOS
+        # kills the app at launch. yAkI does not use any cloud.
+        run: |
+          sed -i '' '/^        Release:$/,/PROVISIONING_PROFILE_SPECIFIER/ s/CONDITIONS: PHONE_LINK$/CONDITIONS: YAKI/' NotchBuddy/project.yml
+          test "$(grep -c 'CONDITIONS: YAKI$' NotchBuddy/project.yml)" = 1
+
       - name: Generate project
         run: cd NotchBuddy && xcodegen
+
+      - name: Make sure Apple's Metal compiler is there
+        # Some GitHub Macs come without it, and the build then fails.
+        run: |
+          for try in 1 2 3; do
+            xcrun metal --version && exit 0
+            xcodebuild -downloadComponent MetalToolchain || sleep 20
+          done
+          xcrun metal --version
 
       - name: Build the app (unsigned)
         run: |
@@ -57,6 +77,36 @@ jobs:
             -project NotchBuddy/NotchBuddy.xcodeproj \
             -scheme NotchBuddy \
             -configuration Release \
+            -derivedDataPath build \
             build \
+            ARCHS="x86_64" \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO
+
+      - name: Open the app and check it stays alive
+        run: |
+          app=$(find build/Build/Products/Release -maxdepth 1 -name '*.app' | head -1)
+          codesign --force --deep -s - "$app"
+          open "$app"
+          sleep 20
+          if ! pgrep -f "$app/Contents/MacOS/"; then
+            echo "::error::the app closed by itself after opening"
+            exit 1
+          fi
+          pkill -f "$app/Contents/MacOS/" || true
+
+      - name: Zip the app for the owner's Mac
+        run: |
+          app=$(find build/Build/Products/Release -maxdepth 1 -name '*.app' | head -1)
+          # The owner's Mac is Intel: fail here rather than ship an app it can't open.
+          lipo "$app"/Contents/MacOS/* -verify_arch x86_64
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/yaki-app.zip"
+
+      - name: Keep the app with the run
+        uses: actions/upload-artifact@v4
+        with:
+          name: yaki-app
+          path: ${{ runner.temp }}/yaki-app.zip
+          if-no-files-found: error
+          retention-days: 14

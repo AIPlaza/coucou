@@ -56,30 +56,79 @@ final class AppState: ObservableObject {
 
     // File drag-over state (mailbox morph glow + mouth spring)
     @Published var fileDragOver: Bool = false
+    /// The session a file is dragged over in the island (its task id): dropped, it goes into that session's prompt.
+    @Published var dropSessionTarget: String? = nil
 
     // Sound enabled — persisted
     @Published var soundEnabled: Bool = true {
         didSet { UserDefaults.standard.set(soundEnabled, forKey: "soundEnabled") }
     }
 
+    // Weekly recap — persisted
+    @Published var recapEnabled: Bool = (UserDefaults.standard.object(forKey: "recapEnabled") as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(recapEnabled, forKey: "recapEnabled") }
+    }
+    @Published var recapHideProjects: Bool = UserDefaults.standard.bool(forKey: "recapHideProjects") {
+        didSet { UserDefaults.standard.set(recapHideProjects, forKey: "recapHideProjects") }
+    }
+
     // Mochi outfit selection — persisted
     @Published var mochiOutfitSelection: Outfit = .auto {
         didSet { Outfit.stored = mochiOutfitSelection }
     }
+    // A colour of the user's own for each pill's Mochi (pill id → "#RRGGBB") — persisted.
+    // Empty means the catalog's colours. PillDefinition.color reads the stored value, so
+    // what is built from the catalog follows on its own; the tasks already on the island
+    // hold a copy of their colour and are repainted here.
+    @Published var pillColors: [String: String] = [:] {
+        didSet {
+            PillColors.stored = pillColors
+            var repainted = tasks
+            var changed = false
+            for i in repainted.indices {
+                guard let def = PillCatalog.definition(for: repainted[i].id),
+                      repainted[i].color != def.color else { continue }
+                repainted[i].color = def.color
+                changed = true
+            }
+            if changed { tasks = repainted }
+        }
+    }
+    /// An outfit of the user's own for each pill's Mochi (pill id → outfit) — persisted.
+    /// Empty means bare, as before.
+    @Published var pillOutfits: [String: Outfit] = [:] {
+        didSet { PillOutfits.stored = pillOutfits }
+    }
+    /// Dresses a pill's Mochi; .none takes the outfit off.
+    func setPillOutfit(_ id: String, _ outfit: Outfit) {
+        var next = pillOutfits
+        if outfit == .none || outfit == .auto { next.removeValue(forKey: id) } else { next[id] = outfit }
+        pillOutfits = next
+    }
+    /// What a pill's Mochi wears (a session's own pill wears its client's).
+    func pillOutfit(for id: String) -> Outfit {
+        pillOutfits[PillCatalog.basePillId(id)] ?? .none
+    }
+    /// Picks a colour for a pill's Mochi; nil, or the pill's own catalog colour, goes back to the default.
+    func setPillColor(_ id: String, _ hex: String?) {
+        guard let def = PillCatalog.definition(for: id) else { return }
+        pillColors = PillColors.picking(hex, for: id, catalogColor: def.defaultColor, in: pillColors)
+    }
     // Transient: outfit preview while hovering in wardrobe (overrides resolvedOutfit in BotCanvasView)
     var wardrobePreviewOutfit: Outfit? = nil
-    // Per-day seasonal cache — avoids recomputing Easter and date math on every frame
-    private var _seasonalCache: (dayOfYear: Int, year: Int, outfit: Outfit)?
+    // Per-day seasonal cache — read on every Mochi frame: valid until the next midnight,
+    // so a frame costs one date comparison instead of calendar math.
+    private var _seasonalCache: (validUntil: Date, outfit: Outfit)?
     var resolvedOutfit: Outfit {
         if let preview = wardrobePreviewOutfit { return preview }
         guard mochiOutfitSelection == .auto else { return mochiOutfitSelection }
-        let cal = Calendar.current
         let now = Date()
-        let day  = cal.ordinality(of: .day, in: .year, for: now) ?? 0
-        let year = cal.component(.year, from: now)
-        if let c = _seasonalCache, c.dayOfYear == day && c.year == year { return c.outfit }
+        if let c = _seasonalCache, now < c.validUntil { return c.outfit }
+        let cal = Calendar.current
         let outfit = Outfit.seasonal(for: now, calendar: cal)
-        _seasonalCache = (dayOfYear: day, year: year, outfit: outfit)
+        let midnight = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: now))
+            ?? now.addingTimeInterval(3600)
+        _seasonalCache = (validUntil: midnight, outfit: outfit)
         return outfit
     }
 
@@ -90,6 +139,10 @@ final class AppState: ObservableObject {
     }
 
     // In-chat provider + model — picked via the model selector in the prompt view
+    /// The chat's Mail switch (GitHub build): the AI sees the latest messages and may prepare
+    /// actions on them. Off at each launch.
+    @Published var chatMailMode = false
+
     @Published var chatProvider: ChatProvider = .anthropic {
         didSet { UserDefaults.standard.set(chatProvider.rawValue, forKey: "chatProvider") }
     }
@@ -104,6 +157,15 @@ final class AppState: ObservableObject {
     }
     @Published var lmstudioChatModel: String = ChatProvider.lmstudio.defaultModel {
         didSet { UserDefaults.standard.set(lmstudioChatModel, forKey: "lmstudioChatModel") }
+    }
+    @Published var deepseekChatModel: String = ChatProvider.deepseek.defaultModel {
+        didSet { UserDefaults.standard.set(deepseekChatModel, forKey: "deepseekChatModel") }
+    }
+    @Published var qwenChatModel: String = ChatProvider.qwen.defaultModel {
+        didSet { UserDefaults.standard.set(qwenChatModel, forKey: "qwenChatModel") }
+    }
+    @Published var moonshotChatModel: String = ChatProvider.moonshot.defaultModel {
+        didSet { UserDefaults.standard.set(moonshotChatModel, forKey: "moonshotChatModel") }
     }
     @Published var ollamaServerURL: String = "" {
         didSet { UserDefaults.standard.set(ollamaServerURL, forKey: "ollamaServerURL") }
@@ -127,6 +189,22 @@ final class AppState: ObservableObject {
     func fetchModelsIfNeeded(for provider: ChatProvider) {
         guard !loadingProviderModels.contains(provider),
               fetchedProviderModels[provider] == nil else { return }
+        #if !APPSTORE
+        // Through the subscription: Claude Code takes the model aliases; the other tools
+        // use the model chosen in them.
+        if usesSubscription(provider) {
+            providerModelFetchError.removeValue(forKey: provider)
+            if provider == .anthropic {
+                var models = Self.claudeCodeModels
+                if !models.contains(where: { $0.id == claudeModel }) { models.insert((claudeModel, claudeModel), at: 0) }
+                fetchedProviderModels[provider] = models
+            } else {
+                let tool = (provider.installedCLI ?? provider.subscriptionCLIs.first)?.displayName ?? provider.displayName
+                fetchedProviderModels[provider] = [("", String(format: String(localized: "chat.subscriptions.default-model"), tool))]
+            }
+            return
+        }
+        #endif
         // Local providers: fetch from server URL (no API key needed)
         if provider.isLocal {
             let baseURL = provider == .ollama ? ollamaServerURL : lmstudioServerURL
@@ -174,7 +252,11 @@ final class AppState: ObservableObject {
             case .anthropic: models = await ClaudeService.fetchModels(apiKey: apiKey)
             case .google:    models = await ClaudeService.fetchGoogleModels(apiKey: apiKey)
             case .openai:    models = await ClaudeService.fetchOpenAIModels(apiKey: apiKey)
+            case .deepseek:  models = await ClaudeService.fetchOpenAICompatibleModels(baseURL: "https://api.deepseek.com/v1", apiKey: apiKey)
+            case .qwen:      models = await ClaudeService.fetchOpenAICompatibleModels(baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", apiKey: apiKey)
+            case .moonshot:  models = await ClaudeService.fetchOpenAICompatibleModels(baseURL: "https://api.moonshot.cn/v1", apiKey: apiKey)
             case .ollama, .lmstudio: models = []  // handled above
+            case .cursor, .copilot:  models = []  // subscription only, handled above
             }
             loadingProviderModels.remove(provider)
             if models.isEmpty {
@@ -194,11 +276,28 @@ final class AppState: ObservableObject {
                     if !models.contains(where: { $0.id == openAIChatModel }) {
                         openAIChatModel = models.first(where: { $0.id.contains("mini") })?.id ?? models.first!.id
                     }
-                case .ollama, .lmstudio: break
+                case .deepseek:
+                    if !models.contains(where: { $0.id == deepseekChatModel }) {
+                        deepseekChatModel = models.first!.id
+                    }
+                case .qwen:
+                    if !models.contains(where: { $0.id == qwenChatModel }) {
+                        qwenChatModel = models.first!.id
+                    }
+                case .moonshot:
+                    if !models.contains(where: { $0.id == moonshotChatModel }) {
+                        moonshotChatModel = models.first!.id
+                    }
+                case .ollama, .lmstudio, .cursor, .copilot: break
                 }
             }
         }
     }
+
+    /// The models offered when Claude Code answers: its aliases always point at the latest.
+    static let claudeCodeModels: [(id: String, label: String)] = [
+        ("sonnet", "Claude Sonnet"), ("opus", "Claude Opus"), ("haiku", "Claude Haiku"),
+    ]
 
     /// The model currently active for chat (provider-aware).
     var activeChatModel: String {
@@ -208,6 +307,10 @@ final class AppState: ObservableObject {
         case .openai:    return openAIChatModel
         case .ollama:    return ollamaChatModel
         case .lmstudio:  return lmstudioChatModel
+        case .deepseek:  return deepseekChatModel
+        case .qwen:      return qwenChatModel
+        case .moonshot:  return moonshotChatModel
+        case .cursor, .copilot: return ""
         }
     }
 
@@ -219,22 +322,44 @@ final class AppState: ObservableObject {
         }
     }
 
+    // Selected app language ("" = System, else BCP-47 code e.g. "fr")
+    @Published var appLanguage: String = {
+        let bundleId = Bundle.main.bundleIdentifier ?? "fr.louisraille.NotchBuddy"
+        let langs = UserDefaults.standard.persistentDomain(forName: bundleId)?["AppleLanguages"] as? [String]
+        return langs?.first ?? ""
+    }()
+
     // Context for prompt (window attach / file)
     @Published var promptContext: PromptContext? = nil
 
     // Dropped file (set during upload flow)
     @Published var droppedFile: DroppedFile? = nil
+    /// A mail prepared by voice: fills the mail card; sent through Apple Mail on the
+    /// user's click. nil for the drop-a-file flow.
+    @Published var voiceMailDraft: VoiceMailDraft? = nil
 
     // Short note message (shown in NoteView)
     @Published var noteMessage: String? = nil
 
     // Auto-close delay — persisted
+    // Hovering the island opens it (folds shortly after the pointer leaves) — persisted, off by default
+    @Published var openOnHover: Bool = false {
+        didSet { UserDefaults.standard.set(openOnHover, forKey: "openOnHover") }
+    }
+    /// A click on an agent's pill brings its terminal or app forward too — persisted, off by default.
+    @Published var clickOpensWindow: Bool = false {
+        didSet { UserDefaults.standard.set(clickOpensWindow, forKey: "clickOpensWindow") }
+    }
+    /// A pill other than the one shown finishes or fails: show its card for a moment (#683).
+    @Published var alertsFromAllPills: Bool = false {
+        didSet { UserDefaults.standard.set(alertsFromAllPills, forKey: "alertsFromAllPills") }
+    }
     @Published var autoCloseInterval: TimeInterval = 15 {
         didSet { UserDefaults.standard.set(autoCloseInterval, forKey: "autoCloseInterval") }
     }
 
     // Absence interval — persisted
-    var absenceInterval: TimeInterval = 3 * 60 {
+    @Published var absenceInterval: TimeInterval = 3 * 60 {
         didSet { UserDefaults.standard.set(absenceInterval, forKey: "absenceInterval") }
     }
 
@@ -252,6 +377,26 @@ final class AppState: ObservableObject {
     }
     var hotkeyCode: UInt16 = 45 {  // 'n'
         didSet { UserDefaults.standard.set(Int(hotkeyCode), forKey: "hotkeyCode") }
+    }
+
+    /// Two Mochis swapping places in a corner (CornerArcView draws both): the main one hides.
+    @Published var cornerSwapping = false
+    /// The pointer on the compact tile in a corner: the other pills come out of it (CornerBubbles).
+    @Published var cornerPeek = false
+    /// One of them clicked: once open, the island swaps it with Mochi (CornerArcView).
+    @Published var cornerPendingSwap: String? = nil
+
+    /// Where the island lives on its screen: the notch, or a corner (IslandPlacement) — persisted.
+    @Published var islandPlacement: IslandPlacement = .notch {
+        didSet {
+            IslandPlacement.current = islandPlacement
+            UserDefaults.standard.set(islandPlacement.rawValue, forKey: "islandPlacement")
+        }
+    }
+
+    // Screen hosting the island (notch screen by default) — persisted
+    @Published var islandDisplay: IslandDisplayChoice = .notch {
+        didSet { UserDefaults.standard.set(islandDisplay.storageValue, forKey: "islandDisplay") }
     }
 
     // Vercel project filter — empty = watch all projects
@@ -329,7 +474,13 @@ final class AppState: ObservableObject {
     @Published var pendingApproval: ApprovalInfo? = nil
 
     // Pending AskUserQuestion from Claude Code hook
-    @Published var pendingQuestion: AskQuestion? = nil
+    @Published var pendingQuestion: AskQuestion? = nil {
+        didSet { QuestionLayout.height = pendingQuestion?.estimatedIslandHeight }
+    }
+
+    /// Every AskUserQuestion waiting for an answer, oldest first: the first one is on the
+    /// card (`pendingQuestion`). Written by HookServer only; empty for a demo question.
+    @Published var waitingQuestions: [QueuedQuestion] = []
 
     // Per-pill flat list of FileDiffs, in order of reception.
     // Not @Published — steps[] changes already trigger redraws.
@@ -362,16 +513,27 @@ final class AppState: ObservableObject {
 
     private func resetSessionDiffTimer(for pillId: String) {
         sessionDiffTimers[pillId]?.cancel()
+        // The closure is MainActor-isolated (AppState is @MainActor): it must run on the main
+        // queue. Scheduled on a global queue, Swift 6's isolation check traps and the app quits.
         let work = DispatchWorkItem { [weak self] in
-            DispatchQueue.main.async { self?.clearSessionDiffs(for: pillId) }
+            self?.clearSessionDiffs(for: pillId)
         }
         sessionDiffTimers[pillId] = work
-        DispatchQueue.global().asyncAfter(deadline: .now() + 3600, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3600, execute: work)
     }
 
     #if !APPSTORE
     @Published var musicPlaying: Bool = false
     @Published var musicAutomationDenied: Bool = false
+
+    // Voice command result (shown in VoiceResultView for ~2 s, then cleared by IWC)
+    @Published var voiceResult: VoiceActionResult? = nil
+    /// True from "OK Coucou" until Coucou has finished answering (island stays compact).
+    /// Drives Mochi's single attentive pose for the whole exchange.
+    @Published var voiceActive = false
+    /// Listening / thinking / speaking — drives per-frame Mochi animations.
+    /// Set by IslandWindowController; read by BotCanvasView each display frame.
+    @Published var voiceSubState: BotVoiceSubState = .none
     #endif
 
     // Claude plan gauge (from statusline hook)
@@ -389,10 +551,36 @@ final class AppState: ObservableObject {
     @Published var showPlanInNotch: Bool = false {
         didSet { UserDefaults.standard.set(showPlanInNotch, forKey: "showPlanInNotch") }
     }
+    // In-memory plan usage override for demo mode. Never persisted. Set by DemoEngine.
+    @Published var demoPlanUsageOverride: PlanUsage? = nil
     // Cached relay-installed state — updated at launch, after install/uninstall, on Settings open
     @Published var planRelayInstalled: Bool = false
     // Transient — reset when island closes or view changes
     @Published var showingPlanDetail: Bool = false
+
+    // Codex plan gauge (from `codex app-server`) — fetched when the pill shows
+    @Published var showCodexPlanInNotch: Bool = false {
+        didSet { UserDefaults.standard.set(showCodexPlanInNotch, forKey: "showCodexPlanInNotch") }
+    }
+    @Published var codexPlanUsage: CodexPlanUsage? = nil
+    // Which card showingPlanDetail opens
+    @Published var planDetailIsCodex: Bool = false
+
+    /// Rate-limited on the attempt, not only on success: without Codex installed or
+    /// signed in, every appearance of the pill used to spawn `codex app-server` again.
+    private static var lastCodexAttempt: Date = .distantPast
+    private static var codexFetchInFlight = false
+
+    func refreshCodexPlanUsage() {
+        if let u = codexPlanUsage, Date().timeIntervalSince(u.updatedAt) < 60 { return }
+        guard !Self.codexFetchInFlight, Date().timeIntervalSince(Self.lastCodexAttempt) > 60 else { return }
+        Self.codexFetchInFlight = true
+        Self.lastCodexAttempt = Date()
+        Task {
+            if let u = await CodexPlanGauge.fetch() { codexPlanUsage = u }
+            Self.codexFetchInFlight = false
+        }
+    }
 
     func refreshPlanRelayState() {
         planRelayInstalled = HookServer.statusLineInstalled()
@@ -407,6 +595,8 @@ final class AppState: ObservableObject {
         if let v = ud.object(forKey: "soundEnabled") as? Bool   { soundEnabled = v }
         if let v = ud.object(forKey: "soundVolume")  as? Double { soundVolume  = v }
         mochiOutfitSelection = Outfit.stored
+        pillColors = PillColors.stored
+        pillOutfits = PillOutfits.stored
         if let v = ud.string(forKey: "claudeModel"),
            !v.trimmingCharacters(in: .whitespaces).isEmpty { claudeModel = v }
         if let v = ud.string(forKey: "chatProvider"), let p = ChatProvider(rawValue: v) { chatProvider = p }
@@ -414,9 +604,15 @@ final class AppState: ObservableObject {
         if let v = ud.string(forKey: "openAIChatModel"), !v.isEmpty { openAIChatModel = v }
         if let v = ud.string(forKey: "ollamaChatModel"), !v.isEmpty { ollamaChatModel = v }
         if let v = ud.string(forKey: "lmstudioChatModel"), !v.isEmpty { lmstudioChatModel = v }
+        if let v = ud.string(forKey: "deepseekChatModel"), !v.isEmpty { deepseekChatModel = v }
+        if let v = ud.string(forKey: "qwenChatModel"),     !v.isEmpty { qwenChatModel     = v }
+        if let v = ud.string(forKey: "moonshotChatModel"), !v.isEmpty { moonshotChatModel = v }
         if let v = ud.string(forKey: "ollamaServerURL"), !v.isEmpty { ollamaServerURL = v }
         if let v = ud.string(forKey: "lmstudioServerURL"), !v.isEmpty { lmstudioServerURL = v }
         // Migrate old 60s default → 15s
+        if let v = ud.object(forKey: "openOnHover") as? Bool { openOnHover = v }
+        if let v = ud.object(forKey: "clickOpensWindow") as? Bool { clickOpensWindow = v }
+        if let v = ud.object(forKey: "alertsFromAllPills") as? Bool { alertsFromAllPills = v }
         if let v = ud.object(forKey: "autoCloseInterval") as? Double {
             autoCloseInterval = (v == 60) ? 15 : v
         }
@@ -425,6 +621,11 @@ final class AppState: ObservableObject {
         if let v = ud.object(forKey: "hotkeyEnabled") as? Bool  { hotkeyEnabled = v }
         if let v = ud.object(forKey: "hotkeyFlags")   as? Int   { hotkeyFlags = UInt(v) }
         if let v = ud.object(forKey: "hotkeyCode")    as? Int   { hotkeyCode = UInt16(v) }
+        if let v = ud.string(forKey: "islandDisplay") { islandDisplay = IslandDisplayChoice(storageValue: v) }
+        if let v = ud.string(forKey: "islandPlacement"), let p = IslandPlacement(rawValue: v) {
+            islandPlacement = p
+            IslandPlacement.current = p   // didSet doesn't run from init
+        }
         if let d = ud.data(forKey: "vercelProjectFilter"),
            let a = try? JSONDecoder().decode([String].self, from: d) { vercelProjectFilter = Set(a) }
         if let d = ud.data(forKey: "n8nWorkflowFilter"),
@@ -432,13 +633,14 @@ final class AppState: ObservableObject {
         if let d = ud.data(forKey: "activeIntegrations"),
            let a = try? JSONDecoder().decode([String].self, from: d) { activeIntegrations = Set(a) }
         if let v = ud.string(forKey: "mainPill"), !v.isEmpty,
-           PillCatalog.available.contains(where: { $0.id == v && $0.category == .workspace && !$0.comingSoon }) {
+           PillCatalog.available.contains(where: { $0.id == v && $0.canBeMain }) {
             mainPillId = v
         }
         if let d = ud.data(forKey: "claudePlanUsage"),
            let u = try? JSONDecoder().decode(PlanUsage.self, from: d) { claudePlanUsage = u }
         #if !APPSTORE
         if let v = ud.object(forKey: "showPlanInNotch") as? Bool { showPlanInNotch = v }
+        if let v = ud.object(forKey: "showCodexPlanInNotch") as? Bool { showCodexPlanInNotch = v }
         planRelayInstalled = HookServer.statusLineInstalled()
         #endif
 
@@ -453,6 +655,15 @@ final class AppState: ObservableObject {
 
     var focusTask: AgentTask? {
         tasks.first { $0.id == focusId } ?? tasks.first
+    }
+
+    /// The places beside the focused pill (4, SessionBoard.slots): the pills as they come, a
+    /// waiting one (a session popped out of its client's pill, or a pill waiting itself) in the
+    /// place of an idle or finished pill, and "+N" for the waiting ones left over.
+    var gridSlots: [SessionBoard.Slot] {
+        SessionBoard.slots(tasks.filter { $0.id != focusId }.map {
+            SessionBoard.Cell(id: $0.id, state: $0.state, poppedOut: $0.id != $0.pill)
+        })
     }
 
     var effectiveState: BotState {
@@ -552,7 +763,7 @@ final class AppState: ObservableObject {
         let catalogIds = Set(catalog.map { $0.id })
         activeIntegrations = activeIntegrations.filter { catalogIds.contains($0) }
         // Validate mainPillId: must be a non-comingSoon workspace pill in the catalog
-        if !PillCatalog.available.contains(where: { $0.id == mainPillId && $0.category == .workspace && !$0.comingSoon }) {
+        if !PillCatalog.available.contains(where: { $0.id == mainPillId && $0.canBeMain }) {
             mainPillId = PillCatalog.defaultMainPillId
         }
         // mainPillId must never be in activeIntegrations (migration + invariant)
@@ -578,6 +789,17 @@ final class AppState: ObservableObject {
     /// Toggle a catalog pill on/off.
     /// mainPillId: never toggleable (change via the Main picker first).
     /// Max 4 non-main pills active at once.
+    /// Switch the always-on workspace pill. Mirrors what the Settings Picker does.
+    func setMainPill(_ id: String) {
+        guard PillCatalog.available.contains(where: {
+            $0.id == id && $0.canBeMain
+        }) else { return }
+        mainPillId = id
+        activeIntegrations.remove(id)
+        loadIntegrationTasks()
+        setFocus(id)
+    }
+
     func toggleIntegration(_ id: String) {
         guard id != mainPillId else { return }
         guard PillCatalog.available.contains(where: { $0.id == id }) else { return }
@@ -628,6 +850,12 @@ enum PromptContext {
     case file(name: String, fileURL: URL?)
 }
 
+struct VoiceMailDraft: Equatable {
+    var to: String
+    var subject: String
+    var body: String
+}
+
 struct DroppedFile {
     var url: URL
     var name: String
@@ -664,6 +892,16 @@ struct VercelDeployment: Identifiable {
         if diff < 3600  { return "\(Int(diff/60))m" }
         if diff < 86400 { return "\(Int(diff/3600))h" }
         return "\(Int(diff/86400))d"
+    }
+}
+
+// MARK: - Publish only on change
+
+extension AppState {
+    /// A @Published set notifies every view that observes AppState, even with the same
+    /// value: pollers use this so an unchanged answer redraws nothing.
+    func setIfChanged<T: Equatable>(_ keyPath: ReferenceWritableKeyPath<AppState, T>, _ value: T) {
+        if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
     }
 }
 

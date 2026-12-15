@@ -16,16 +16,38 @@ struct ShortcutsSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
+            #if !APPSTORE
+            screenshotSection
+            #endif
             globalSection
             islandSection
         }
         .onAppear { reload() }
     }
 
+    // MARK: - Screenshots
+
+    #if !APPSTORE
+    /// The two ways to capture the screen, together in their own box (and not again in the list below).
+    static let screenshotActions: [ShortcutAction] = [.quickScreenshot, .captureScreen]
+
+    private var screenshotSection: some View {
+        GroupBox(String(localized: "shortcut.group.screenshots")) {
+            VStack(alignment: .leading, spacing: 0) {
+                shortcutRow(.quickScreenshot, detail: String(localized: "shortcut.screenshot.detail"))
+                Divider().padding(.leading, 24)
+                shortcutRow(.captureScreen, detail: String(localized: "shortcut.capture.detail"))
+            }
+            .padding(6)
+        }
+            .settingsAnchor("shortcuts.screenshots")
+    }
+    #endif
+
     // MARK: - Global shortcuts
 
     private var globalSection: some View {
-        GroupBox("Global shortcuts — work from any app") {
+        GroupBox(String(localized: "shortcut.group.global")) {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(globalActions, id: \.self) { action in
                     shortcutRow(action)
@@ -36,7 +58,7 @@ struct ShortcutsSettingsView: View {
                 Divider().padding(.top, 8)
                 HStack {
                     Spacer()
-                    Button("Reset all to defaults") { resetAll() }
+                    Button(String(localized: "shortcut.reset-defaults")) { resetAll() }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                 }
@@ -44,6 +66,7 @@ struct ShortcutsSettingsView: View {
             }
             .padding(6)
         }
+            .settingsAnchor("shortcuts.global")
     }
 
     /// Shortcuts listed here. The App Store build hides the ones it can't run.
@@ -51,12 +74,12 @@ struct ShortcutsSettingsView: View {
         #if APPSTORE
         ShortcutAction.allCases.filter { !$0.isNonAppStore }
         #else
-        ShortcutAction.allCases
+        ShortcutAction.allCases.filter { !Self.screenshotActions.contains($0) }
         #endif
     }
 
     @ViewBuilder
-    private func shortcutRow(_ action: ShortcutAction) -> some View {
+    private func shortcutRow(_ action: ShortcutAction, detail: String? = nil) -> some View {
         let isEnabled    = enabled[action] ?? action.enabledByDefault
         let spec         = specs[action]   ?? ShortcutLogic.defaults[action]!
         let hasSysConf   = systemConflicts.contains(action)
@@ -71,9 +94,17 @@ struct ShortcutsSettingsView: View {
             .toggleStyle(.checkbox)
             .frame(width: 18)
 
-            Text(action.displayName)
-                .font(.system(size: 12))
-                .frame(minWidth: 160, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(action.displayName)
+                    .font(.system(size: 12))
+                if let detail {
+                    Text(detail)
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(minWidth: 160, alignment: .leading)
 
             Spacer(minLength: 4)
 
@@ -82,9 +113,9 @@ struct ShortcutsSettingsView: View {
                 .onChange(of: specs[action]) { _, _ in specChanged(action) }
 
             if hasSysConf {
-                conflictTag("System conflict", color: .orange)
+                conflictTag(String(localized: "shortcut.conflict.system"), color: .orange)
             } else if hasIntConf {
-                conflictTag("Duplicate", color: .red)
+                conflictTag(String(localized: "shortcut.conflict.duplicate"), color: .red)
             }
         }
         .padding(.vertical, 5)
@@ -104,7 +135,7 @@ struct ShortcutsSettingsView: View {
     // MARK: - Island-local shortcuts (read-only)
 
     private var islandSection: some View {
-        GroupBox("Island shortcuts — active when the island is focused") {
+        GroupBox(String(localized: "shortcut.group.island")) {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(ShortcutLogic.islandShortcuts.enumerated()), id: \.offset) { _, pair in
                     HStack(spacing: 10) {
@@ -124,6 +155,7 @@ struct ShortcutsSettingsView: View {
             }
             .padding(6)
         }
+            .settingsAnchor("shortcuts.island")
     }
 
     // MARK: - Bindings

@@ -7,6 +7,8 @@
 import { Ease, lerp, type EaseFn } from "../core/anim";
 import { Sound } from "../core/sound";
 import type { BotEmoteName, BotStateName } from "../core/layout";
+import { drawOutfitBehind, drawOutfitBody, drawOutfitFront, makeHead, outfitBodyColors, outfitLookRange, stateTintScale } from "./skin-outfits"; // skins + built-ins
+import type { Outfit } from "./wardrobe";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -14,7 +16,7 @@ export type EyeShape =
   | "pill" | "wide" | "dot" | "line" | "flat" | "happy" | "closed"
   | "spiral" | "heart" | "star" | "tired" | "wink" | "cup";
 
-export type BadgeKind = "dots" | "bang" | "question" | "dot";
+export type BadgeKind = "dots" | "bang" | "question" | "dot" | "arrow";
 
 export interface Badge {
   kind: BadgeKind;
@@ -36,7 +38,8 @@ interface Tween {
 
 type PropKey =
   | "yaw" | "pitch" | "roll" | "tilt" | "open" | "sx" | "sy"
-  | "oy" | "ox" | "tint" | "morph" | "hands" | "blush" | "es" | "badgeS";
+  | "oy" | "ox" | "tint" | "morph" | "hands" | "blush" | "es" | "badgeS"
+  | "outfitPresence";
 
 interface BotStateCfg {
   color: RGB;
@@ -161,6 +164,36 @@ function starPath(x: CanvasRenderingContext2D, ro: number, ri: number) {
 }
 
 const FONT = `system-ui, "Segoe UI Variable Text", "Segoe UI", sans-serif`;
+/** The sleeping z's font, drawn at this size and scaled (see `drawParticles`). */
+const Z_FONT_PX = 32;
+const Z_FONT = `700 ${Z_FONT_PX}px ${FONT}`;
+
+// ── Dance (BotEngine.applyDance, macOS) ──────────────────────────────────────
+
+/** The dance fades in over 0.3 s and out over 0.5 s. */
+export function stepDanceLevel(level: number, dancing: boolean, dt: number): number {
+  const target = dancing ? 1 : 0;
+  if (level < target) return Math.min(target, level + dt / 0.3);
+  if (level > target) return Math.max(target, level - dt / 0.5);
+  return level;
+}
+
+/**
+ * The 112-BPM bounce at `seconds`, for a body of radius R and a dance `level`
+ * (0…1): a sideways sway, a hop, a tilt, and a squash on landing.
+ */
+export function danceTransform(seconds: number, level: number, R: number) {
+  const beat = (seconds * 112) / 60;
+  const hop = Math.abs(Math.sin(Math.PI * beat));
+  const land = Math.pow(1 - hop, 6);
+  return {
+    dx: 0.08 * R * Math.sin(Math.PI * beat) * level,
+    dy: -0.2 * R * hop * level,
+    rotate: 0.1 * Math.sin(Math.PI * beat) * level,
+    sx: 1 + 0.045 * land * level,
+    sy: 1 - 0.06 * land * level,
+  };
+}
 
 // ── Engine ────────────────────────────────────────────────────────────────────
 
@@ -168,17 +201,42 @@ export class BotEngine {
   isMini = false;
   /** Solid body colour for mini bots / integration pills (null = Mochi gradient). */
   bodyColor: RGB | null = null;
+  /**
+   * A new Coucou waits (whats-new/whats-new.ts): while Mochi is idle or asleep
+   * he wears the up-arrow badge. The island turns his body blue alongside.
+   */
+  private updateHint: RGB | null = null;
 
   // Animated state (BotEngine `s`)
   yaw = 0; pitch = 0; roll = 0; tilt = 0; open = 1;
   sx = 1; sy = 1; oy = 0; ox = 0;
   tint = 0; morph = 0; hands = 0; blush = 0; es = 1; badgeS = 0;
 
+  // Outfit (the main Mochi only — minis never wear one). `outfit` is what is
+  // drawn; it changes only once the previous one has left.
+  outfit: Outfit = "none";
+  /** 0 = gone, 1 = fully on. */
+  outfitPresence = 0;
+  private outfitTarget: Outfit = "none";
+
+  // Spring lag of the soft parts (pompoms, hat tips, scarf end), −1…1.
+  physDx = 0;
+  physDy = 0;
+  private physVx = 0;
+  private physVy = 0;
+  private prevYaw = 0;
+  private prevOy = 0;
+  private prevRoll = 0;
+
   // Targets
   tgYaw = 0; tgPitch = 0; tgTilt = 0; tgSy = 1; tgSx = 1; tgEs = 1;
 
   /** Extra canvas height above the body so hearts can fly out without clipping. */
   particleOverhang = 0;
+
+  /** Dancing to music; `dancingLevel` follows it, 0→1 in 0.3 s, 1→0 in 0.5 s. */
+  isDancing = false;
+  dancingLevel = 0;
 
   // Mouth spring (fraction of R)
   slotH = 0; slotHTarget = 0; slotHVel = 0; isChewing = false;
@@ -230,7 +288,7 @@ export class BotEngine {
     this.colT = this.cfg.color;
     if (!this.locks.has("tint")) this.tint = this.cfg.tint;
     if (!this.locks.has("tilt")) this.tgTilt = this.cfg.tilt;
-    this.setBadge(this.cfg.badge);
+    this.setBadge(this.stateBadge());
 
     switch (next) {
       case "finished":
@@ -260,6 +318,25 @@ export class BotEngine {
     }
   }
 
+  /** The update badge (blue arrow) while one waits, else nothing. Asked every frame; cheap. */
+  setUpdateHint(color: RGB | null) {
+    const was = this.updateHint;
+    const same = color === was || (color != null && was != null && color.every((c, i) => c === was[i]));
+    if (same) return;
+    this.updateHint = color;
+    this.setBadge(this.stateBadge());
+  }
+
+  /** Whether the update hint shows now: only over an idle or sleeping Mochi. */
+  get showsUpdateHint(): boolean {
+    return this.updateHint != null && (this.state === "idle" || this.state === "sleeping");
+  }
+
+  private stateBadge(): Badge | null {
+    if (this.showsUpdateHint && this.updateHint) return { kind: "arrow", color: this.updateHint };
+    return this.cfg.badge;
+  }
+
   setBadge(b: Badge | null) {
     const key = b ? `${b.kind}-${b.color.join(",")}` : "none";
     if (key === this.badgeKey) return;
@@ -279,6 +356,7 @@ export class BotEngine {
   }
 
   squash() {
+    this.physVy += 0.6;
     this.anim("sy", [[0.78, 70, Ease.out], [1.1, 130, Ease.out], [1, 170, Ease.inOut]]);
     this.anim("sx", [[1.16, 70, Ease.out], [0.95, 130, Ease.out], [1, 170, Ease.inOut]]);
   }
@@ -304,6 +382,8 @@ export class BotEngine {
     this.slapTimes.push(t);
     Sound.play("slap");
     this.squash();
+    this.physVy -= 1.2;
+    this.physVx += Math.random() < 0.5 ? 0.7 : -0.7;
     if (this.slapTimes.length >= 3) {
       this.slapTimes = [];
       this.onDizzy?.();
@@ -325,6 +405,7 @@ export class BotEngine {
     const tok = ++this.greetToken;
     this.waveStart = t + 0.45;
     this.waveUntil = t + 1.55;
+    this.physVx += 0.2;
 
     this.eyeOverride = "happy";
     this.eyeOverrideUntil = t + 2.0;
@@ -452,6 +533,37 @@ export class BotEngine {
     this.morph = 0;
   }
 
+  /**
+   * Dresses Mochi. Animated: the old outfit leaves (180 ms), the new one drops
+   * in (350 ms) and Mochi does a little squash — BotEngine.setOutfit on macOS.
+   */
+  setOutfit(next: Outfit, animated = true) {
+    if (next === this.outfitTarget) return;
+    this.outfitTarget = next;
+    this.tweens.delete("outfitPresence");
+    this.locks.delete("outfitPresence");
+    const enter = () => {
+      this.outfit = next;
+      this.anim("outfitPresence", [[1, 350, Ease.inOut]], () => this.squash());
+    };
+    if (!animated) {
+      this.outfit = next;
+      this.outfitPresence = next !== "none" ? 1 : 0;
+    } else if (next === "none") {
+      this.anim("outfitPresence", [[0, 180, Ease.inOut]], () => { this.outfit = "none"; });
+    } else if (this.outfit === "none") {
+      this.outfitPresence = 0;
+      enter();
+    } else {
+      this.anim("outfitPresence", [[0, 180, Ease.inOut]], enter);
+    }
+  }
+
+  /** Wearing something visible: the body then turns as one piece when it rolls. */
+  private get rigidRoll(): boolean {
+    return !this.isMini && this.outfit !== "none" && this.outfitPresence > 0.05;
+  }
+
   /** True while anything is still moving — lets the island stop its RAF loop. */
   get busy(): boolean {
     return (
@@ -459,6 +571,7 @@ export class BotEngine {
       this.particles.length > 0 ||
       this.cfg.bounces || this.cfg.scans || this.cfg.breathes || this.cfg.zz || this.cfg.sweat ||
       this.isMini ||
+      this.isDancing || this.dancingLevel > 0.001 ||
       Math.abs(this.tgYaw - this.yaw) > 0.002 ||
       Math.abs(this.tgPitch - this.pitch) > 0.002 ||
       Math.abs(this.tgTilt - this.tilt) > 0.002 ||
@@ -468,7 +581,8 @@ export class BotEngine {
       this.slotH > 0.001 || Math.abs(this.slotHVel) > 0.001 ||
       Math.abs(this.col[0] - this.colT[0]) > 0.003 ||
       Math.abs(this.col[1] - this.colT[1]) > 0.003 ||
-      Math.abs(this.col[2] - this.colT[2]) > 0.003
+      Math.abs(this.col[2] - this.colT[2]) > 0.003 ||
+      (this.outfit !== "none" && (Math.abs(this.physVx) > 0.01 || Math.abs(this.physVy) > 0.01))
     );
   }
 
@@ -532,7 +646,7 @@ export class BotEngine {
     }
 
     this.tgYaw = ty;
-    this.tgPitch = tp;
+    this.tgPitch = tp * outfitLookRange(this.outfit);
     this.tgTilt = this.cfg.tilt;
 
     if (n > this.waveStart && n < this.waveUntil) {
@@ -597,6 +711,27 @@ export class BotEngine {
     this.slotHVel += acc * dt;
     this.slotH = Math.max(0, this.slotH + this.slotHVel * dt);
 
+    this.dancingLevel = stepDanceLevel(this.dancingLevel, this.isDancing, dt);
+
+    // Soft-part spring: lags behind head turns, hops and rolls (stiffness 60, damping 9).
+    if (dt > 0) {
+      const yawVel = (this.yaw - this.prevYaw) / dt;
+      const oyVel = (this.oy - this.prevOy) / dt;
+      // A finished roll snaps from 2π·turns back to 0: that jump is not motion.
+      const dRoll = this.roll - this.prevRoll;
+      const rollVel = Math.abs(dRoll) > Math.PI ? 0 : dRoll / dt;
+      const centrifugal = this.rigidRoll ? rollVel * 0.18 : 0;
+      const tDx = Math.max(-1, Math.min(1, -yawVel * 0.35 - this.tilt * 2 + centrifugal));
+      const tDy = Math.max(-1, Math.min(1, oyVel * 0.5));
+      this.physVx += (60 * (tDx - this.physDx) - 9 * this.physVx) * dt;
+      this.physVy += (60 * (tDy - this.physDy) - 9 * this.physVy) * dt;
+      this.physDx += this.physVx * dt;
+      this.physDy += this.physVy * dt;
+    }
+    this.prevYaw = this.yaw;
+    this.prevOy = this.oy;
+    this.prevRoll = this.roll;
+
     this.lastTime = n;
   }
 
@@ -634,6 +769,28 @@ export class BotEngine {
     }
   }
 
+  // ── Dancing ─────────────────────────────────────────────────────────────────
+
+  setDancing(dancing: boolean) {
+    if (this.isDancing !== dancing) this.isDancing = dancing;
+  }
+
+  /**
+   * Applies the dance bounce and sway around the bottom of the body. Call it on
+   * a saved context, before draw(), with the same size (BotEngine.applyDance).
+   */
+  applyDance(x: CanvasRenderingContext2D, W: number, H: number) {
+    if (this.dancingLevel <= 0.001) return;
+    const R = W * 0.3;
+    const px = W / 2 + this.ox * R;
+    const py = H / 2 + this.particleOverhang / 2 + this.oy * R + R * 0.06 + R * 0.88;
+    const d = danceTransform(now(), this.dancingLevel, R);
+    x.translate(px + d.dx, py + d.dy);
+    x.rotate(d.rotate);
+    x.scale(d.sx, d.sy);
+    x.translate(-px, -py);
+  }
+
   // ── Draw ────────────────────────────────────────────────────────────────────
 
   /**
@@ -647,12 +804,26 @@ export class BotEngine {
     const cx = W / 2 + this.ox * R;
     const cy = H / 2 + this.particleOverhang / 2 + this.oy * R + R * 0.06;
 
+    // With an outfit on, a roll turns the whole character — hat included — as
+    // one piece instead of rolling the eyes over the body (BotCanvasView, macOS).
+    x.save();
+    if (this.rigidRoll && Math.abs(this.roll) > 0.001) {
+      x.translate(cx, cy);
+      x.rotate(this.roll);
+      x.translate(-cx, -cy);
+    }
+
     this.drawHandsBehind(x, R, rx, ry, cx, cy);
 
     x.save();
     x.translate(cx, cy);
     if (this.tilt !== 0) x.rotate(this.tilt);
     x.scale(this.sx, this.sy);
+
+    const dressed = !this.isMini && this.outfit !== "none";
+    const head = dressed ? makeHead(R, this.yaw, this.pitch, this.physDx, this.physDy) : null;
+    const outfitState = { presence: this.outfitPresence, morph: this.morph };
+    if (head) drawOutfitBehind(x, this.outfit, head, outfitState);
 
     const body = this.bodyPath(rx, ry, R);
     this.drawBody(x, body, R, rx, ry);
@@ -671,9 +842,13 @@ export class BotEngine {
       x.restore();
     }
 
+    if (head) drawOutfitBody(x, this.outfit, head, outfitState);
     this.drawEyes(x, body, R, rx, ry);
     if (this.morph > 0.05) this.drawMouth(x, body, R);
 
+    if (head) drawOutfitFront(x, this.outfit, head, outfitState);
+
+    x.restore();
     x.restore();
 
     if (this.badge && this.badgeS > 0.01 && this.morph < 0.25) {
@@ -710,20 +885,40 @@ export class BotEngine {
     return p;
   }
 
+  /** How much of the outfit's body colour shows (the pumpkin's orange, a fruit skin's…); it comes and goes with the outfit. */
+  private get pumpkinAlpha(): number {
+    if (this.isMini || !outfitBodyColors(this.outfit)) return 0;
+    return Math.min(1, this.outfitPresence * 2.5) * (1 - this.morph);
+  }
+
   private drawBody(x: CanvasRenderingContext2D, body: Path2D, R: number, rx: number, ry: number) {
+    const pumpkin = this.pumpkinAlpha;
     if (this.bodyColor) {
       // Mini bots: flat solid fill — no gradient, no reflection, no highlight
       x.fillStyle = rgba(this.bodyColor, 1);
       x.fill(body);
-      return;
+      if (pumpkin <= 0.001) return;
+    } else {
+      const g = x.createLinearGradient(rx * 0.7, -ry * 0.85, -rx * 0.8, ry * 0.9);
+      g.addColorStop(0, rgba(BASE_TOP));
+      g.addColorStop(1, rgba(BASE_BOTTOM));
+      x.fillStyle = g;
+      x.fill(body);
     }
-    const g = x.createLinearGradient(rx * 0.7, -ry * 0.85, -rx * 0.8, ry * 0.9);
-    g.addColorStop(0, rgba(BASE_TOP));
-    g.addColorStop(1, rgba(BASE_BOTTOM));
-    x.fillStyle = g;
-    x.fill(body);
+    x.save();
+    if (pumpkin > 0.001) {
+      const pg = x.createLinearGradient(rx * 0.7, -ry * 0.85, -rx * 0.8, ry * 0.9);
+      const colors = outfitBodyColors(this.outfit) ?? ["#fff", "#fff"];
+      pg.addColorStop(0, colors[0]);
+      pg.addColorStop(1, colors[1]);
+      x.globalAlpha = pumpkin;
+      x.fillStyle = pg;
+      x.fill(body);
+      // A flat-coloured body only gets the shading while it is a pumpkin.
+      x.globalAlpha = this.bodyColor ? pumpkin : 1;
+    }
 
-    const effectiveTint = this.tint * (1 - this.morph);
+    const effectiveTint = this.tint * (1 - this.morph) * stateTintScale(this.state, this.outfit);
     if (effectiveTint > 0.01) {
       const tg = x.createLinearGradient(0, ry, 0, -ry);
       tg.addColorStop(0, rgba(this.col, 0.72 * effectiveTint));
@@ -744,10 +939,15 @@ export class BotEngine {
     hl.addColorStop(1, "rgba(255,255,255,0)");
     x.fillStyle = hl;
     x.fill(body);
+    x.restore();
   }
 
   private drawEyes(x: CanvasRenderingContext2D, body: Path2D, R: number, rx: number, ry: number) {
     let shape: EyeShape = this.eyeOverride ?? this.cfg.eye;
+    // Dancing: happy eyes in the calm states.
+    if (this.isDancing && this.dancingLevel > 0.15 && !this.isMini && (this.state === "idle" || this.state === "finished")) {
+      shape = "happy";
+    }
     if (this.morph > 0.5) {
       if (this.isChewing) shape = "happy";
       else if (this.slotHTarget > 0.05 || this.slotH > 0.1) shape = "cup";
@@ -761,7 +961,8 @@ export class BotEngine {
 
     for (const sd of [-1, 1]) {
       const eyeYaw = sd * EYE_SP + this.yaw;
-      let eyePitch = EYE_P + this.pitch + this.roll;
+      // Rolling with an outfit on, the whole body turns: the eyes must not roll again.
+      let eyePitch = EYE_P + this.pitch + (this.rigidRoll ? 0 : this.roll);
       eyePitch = (((eyePitch + Math.PI) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
       const cp = Math.cos(eyePitch);
       if (Math.cos(eyeYaw) * cp <= 0.04) continue;
@@ -820,10 +1021,11 @@ export class BotEngine {
         x.stroke();
         break;
       case "closed":
-        x.lineWidth = w * 0.36;
+        // asleep: two small arcs about as wide as an open eye, well apart (same as the Mac)
+        x.lineWidth = w * 0.32;
         x.lineCap = "round";
         x.beginPath();
-        x.arc(0, -h * 0.08, w * 0.78, Math.PI * 0.15, Math.PI * 0.85);
+        x.arc(0, h * 0.05, w * 0.5, Math.PI / 9, Math.PI * 8 / 9);
         x.stroke();
         break;
       case "spiral": {
@@ -1039,6 +1241,30 @@ export class BotEngine {
           x.fill();
         }
       }
+    } else if (badge.kind === "arrow") {
+      // The "!" badge's ring and disc, with a white up-arrow: a new Coucou is out.
+      x.fillStyle = "#000";
+      x.beginPath();
+      x.arc(0, 0, R * 0.3, 0, Math.PI * 2);
+      x.fill();
+      x.fillStyle = col;
+      x.beginPath();
+      x.arc(0, 0, R * 0.23, 0, Math.PI * 2);
+      x.fill();
+      if (!this.isMini) {
+        const a = R * 0.12;
+        x.strokeStyle = "#fff";
+        x.lineWidth = R * 0.055;
+        x.lineCap = "round";
+        x.lineJoin = "round";
+        x.beginPath();
+        x.moveTo(0, a);
+        x.lineTo(0, -a);
+        x.moveTo(-a * 0.8, -a * 0.2);
+        x.lineTo(0, -a);
+        x.lineTo(a * 0.8, -a * 0.2);
+        x.stroke();
+      }
     } else if (badge.kind === "bang" || badge.kind === "question") {
       x.fillStyle = "#000";
       x.beginPath();
@@ -1107,13 +1333,19 @@ export class BotEngine {
           x.quadraticCurveTo(-sz * 0.8, sz * 0.2, 0, -sz);
           x.fill();
           break;
-        case "z":
+        case "z": {
+          // One font size, scaled to the z's: a z grows as it rises, and a new
+          // size at every frame was a new font for WebKitGTK to resolve and
+          // cache, up to 70 ms a frame for one sleeping Mochi (#792).
+          const scale = (sz * 1.9) / Z_FONT_PX;
           x.fillStyle = "rgb(209,219,235)";
-          x.font = `700 ${sz * 1.9}px ${FONT}`;
+          x.font = Z_FONT;
           x.textAlign = "center";
           x.textBaseline = "middle";
+          x.scale(scale, scale);
           x.fillText("z", 0, 0);
           break;
+        }
       }
       x.restore();
     }

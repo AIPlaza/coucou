@@ -32,7 +32,7 @@ final class CloudProbe {
     private var changeToken: CKServerChangeToken?
     private var seenPongs = Set<String>()
     private var fetching = false
-    private var lastPushAt: Date?
+    private(set) var lastPushAt: Date?
     private var started = false
     private var pingTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
@@ -72,10 +72,12 @@ final class CloudProbe {
         SessionPublisher.shared.stop()
         ApprovalRelay.shared.stop()
         QuestionRelay.shared.stop()
+        ServiceDetailRunner.shared.stop()
         ServicePublisher.shared.stop()
         TurnRecorder.shared.stop()
         #if !APPSTORE
         InstructionRunner.shared.stop()
+        MochiLink.shared.stop()
         #endif
         LiveActivityRelay.shared.stop()
         log("iPhone sync off")
@@ -94,12 +96,16 @@ final class CloudProbe {
         SessionPublisher.shared.start()
         ApprovalRelay.shared.start()
         QuestionRelay.shared.start()
+        ServiceDetailRunner.shared.start()
         ServicePublisher.shared.start()
         TurnRecorder.shared.start()
         #if !APPSTORE
         InstructionRunner.shared.startIfEnabled()
+        MochiLink.shared.start()
         #endif
         LiveActivityRelay.shared.startIfEnabled()
+        // The silent database subscription, so the iPhone's requests (services) wake this Mac.
+        Task { _ = await prepare() }
 
         // Step 1 Ping/Pong test: off unless asked for, so the Mac stays idle at rest
         // (defaults write fr.louisraille.NotchBuddy phoneLinkPing -bool YES).
@@ -180,6 +186,14 @@ final class CloudProbe {
             return
         }
         lastPushAt = Date()
+        // A request from the iPhone (a service to read, an action) may be waiting.
+        Task { await ServiceDetailRunner.shared.checkNow() }
+        #if !APPSTORE
+        // An instruction from the iPhone may be waiting too: no need to wait for the poll.
+        Task { await InstructionRunner.shared.checkNow() }
+        Task { await MochiLink.shared.checkNow() }
+        #endif
+        guard pingTask != nil else { return }   // the Pong fetch is only for the ping test
         log("push received")
         Task { await fetchChanges(source: "push") }
     }

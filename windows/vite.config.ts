@@ -4,7 +4,7 @@ import { resolve, join, extname } from "node:path";
 
 // ───────────────────────────────────────────────────────────────────────────────
 // THE one and only place the shared sound folder is declared.
-// The 28 WAVs live in the macOS app and are NOT duplicated in the repo; when they
+// The 29 WAVs live in the macOS app and are NOT duplicated in the repo; when they
 // move to `shared/sounds/`, change this single line.
 export const SOUNDS_DIR = resolve(__dirname, "../NotchBuddy/Resources/sounds");
 // ───────────────────────────────────────────────────────────────────────────────
@@ -45,7 +45,17 @@ function sharedSounds(): Plugin {
 export default defineConfig({
   plugins: [sharedSounds()],
   clearScreen: false,
-  server: { port: 1420, strictPort: true, host: "127.0.0.1" },
+  server: {
+    port: 1420,
+    strictPort: true,
+    host: "127.0.0.1",
+    // Cargo writes and locks files under target/ while Vite starts; watching them
+    // crashes Vite on Windows with EBUSY. Tauri watches src-tauri/ itself.
+    watch: { ignored: ["**/target/**", "**/src-tauri/**"] },
+    // Mochi's room uses the Mac's pictures and logos where they are, as the
+    // sounds above: the dev server may read them; the build copies them.
+    fs: { allow: [".", resolve(__dirname, "../NotchBuddy/Assets.xcassets/Room")] },
+  },
   envPrefix: ["VITE_", "TAURI_ENV_"],
   build: {
     target: "chrome110",
@@ -56,7 +66,17 @@ export default defineConfig({
       input: {
         island: resolve(__dirname, "index.html"),
         settings: resolve(__dirname, "settings.html"),
+        mochi: resolve(__dirname, "mochi.html"),
+        pill: resolve(__dirname, "pill.html"),
+      },
+      output: {
+        // The interface's strings in every language (src/i18n/*.json) make a
+        // chunk of their own, kept apart from the code that changes more often.
+        manualChunks: (id) => (/[\\/]src[\\/]i18n[\\/][^\\/]+\.json$/.test(id) ? "i18n" : undefined),
       },
     },
+    // That chunk is about 0.8 MB and loaded from disk, never downloaded: the
+    // default 500 kB warning is meant for web pages.
+    chunkSizeWarningLimit: 1200,
   },
 });

@@ -59,12 +59,16 @@ jobs:
             -configuration Release \
             -derivedDataPath build \
             build \
+            ARCHS="arm64 x86_64" \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO
 
       - name: Zip the app for the owner's Mac
         run: |
           app=$(find build/Build/Products/Release -maxdepth 1 -name '*.app' | head -1)
+          # The owner's Mac is Intel: fail here rather than ship an app it can't open.
+          lipo "$app"/Contents/MacOS/* -verify_arch x86_64
           ditto -c -k --keepParent "$app" "$RUNNER_TEMP/yaki-app.zip"
 
       - name: Keep the app with the run
